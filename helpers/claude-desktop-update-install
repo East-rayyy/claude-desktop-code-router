@@ -1,0 +1,248 @@
+#!/usr/bin/python3 -IB
+"""Put one version of Claude Desktop in place, from its signed stable feed.
+
+Run only through sudo, by the Code router's updater (rule in /etc/sudoers.d/claude-desktop-update):
+
+  claude-desktop-update-install check VERSION    say what would happen; change nothing
+  claude-desktop-update-install install VERSION   make VERSION the installed version (an update or a rollback)
+
+VERSION must be an exact version (three numbers). Every apt step here sees only the Claude Desktop source
+(the same -o Dir::Etc options on the index refresh, the fetch and the install), so the package can only come
+from that signed feed: apt checks its hash against the feed's signed index before unpacking anything. The
+install is simulated first and refused when it would touch any other package. The package of the version that
+is installed before a change is kept in a folder only root can write, so that version can be put back even
+after the feed no longer offers it or the network is gone.
+
+An install counts only when dpkg reports the version with the status "install ok installed" — an unpacked or
+half-configured package is a failure, and the version that was there before is put back. It refuses while
+Claude Desktop is running, and again after fetching, right before anything is unpacked.
+
+Nothing else changes: no other package is installed or removed, the package lists of other sources are not
+refreshed, and no file outside the two folders named below and dpkg's own is written. Every run is noted in
+/var/log/claude-desktop-update.log (versions and result only).
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+PACKAGE = 'claude-desktop'
+PROGRAM = '/usr/lib/claude-desktop/claude-desktop'
+SAVED = '/var/lib/claude-desktop-updater'              # rollback packages; only root can write here
+ARCHIVES = '/var/cache/apt/archives'                   # where apt keeps what it fetched
+LOG = '/var/log/claude-desktop-update.log'
+SOURCE_DIR = '/etc/apt/sources.list.d'
+VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){2}')
+ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8', 'DEBIAN_FRONTEND': 'noninteractive', 'HOME': '/root'}
+
+
+def say(**fields):
+    sys.stdout.write(json.dumps(fields) + '\n')
+    sys.stdout.flush()
+
+
+def note(text):
+    try:
+        with open(LOG, 'a') as handle:
+            handle.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), text))
+    except OSError:
+        pass
+
+
+def run(*args, check=True, cwd=None, timeout=1800):
+    result = subprocess.run(args, env=ENV, cwd=cwd, stdin=subprocess.DEVNULL, timeout=timeout)
+    if check and result.returncode != 0:
+        raise SystemExit('%s failed (exit %d)' % (args[0], result.returncode))
+    return result.returncode
+
+
+def only_this_source(source, refresh=False):
+    """The options that make an apt step see only the Claude Desktop source. The index refresh also keeps the
+    package lists of the other sources as they are instead of cleaning up around a partial update."""
+    options = ['-o', 'Dir::Etc::sourcelist=' + source, '-o', 'Dir::Etc::sourceparts=-']
+    return options + (['-o', 'APT::Get::List-Cleanup=0'] if refresh else [])
+
+
+def installed_state():
+    """(the version dpkg records, whether the package is fully installed). A version alone would read the same
+    for an unpacked or half-configured package."""
+    row = subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Status}|${Version}', PACKAGE], env=ENV, capture_output=True,
+                         check=True).stdout.decode()
+    status, _, version = row.partition('|')
+    return version.strip(), status.strip() == 'install ok installed'
+
+
+def package_name(version):
+    return '%s_%s_amd64.deb' % (PACKAGE, version)
+
+
+def version_of(package):
+    result = subprocess.run(['/usr/bin/dpkg-deb', '-f', package, 'Version'], env=ENV, capture_output=True)
+    return result.stdout.decode().strip() if result.returncode == 0 else ''
+
+
+def desktop_running():
+    for entry in os.listdir('/proc'):
+        if entry.isdigit():
+            try:
+                if os.readlink('/proc/%s/exe' % entry).replace(' (deleted)', '') == PROGRAM:
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def source_file():
+    """The apt source list file that names Claude Desktop's stable feed."""
+    candidates = [os.path.join(SOURCE_DIR, name) for name in sorted(os.listdir(SOURCE_DIR))] + ['/etc/apt/sources.list']
+    for path in candidates:
+        try:
+            with open(path, encoding='utf-8', errors='replace') as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        if 'downloads.claude.ai/claude-desktop/' in text and 'stable' in text:
+            return path
+    return None
+
+
+def refresh(source):
+    """Fetch the package index of the Claude Desktop source only (apt verifies its signature). False when that
+    did not work; a rollback from a kept package must still be possible without a network."""
+    return run('/usr/bin/apt-get', 'update', '-qq', *only_this_source(source, refresh=True),
+               '-o', 'DPkg::Lock::Timeout=600', check=False, timeout=600) == 0
+
+
+def plan_is_only_this_package(simulation):
+    return (re.findall(r'^Inst (\S+)', simulation, re.M) == [PACKAGE]
+            and not re.findall(r'^Remv (\S+)', simulation, re.M))
+
+
+def rollback_package(version):
+    """Where a package of `version` can be had from, or None: kept earlier, in apt's cache, or the feed."""
+    kept = os.path.join(SAVED, package_name(version))
+    if os.path.isfile(kept) and version_of(kept) == version:
+        return kept
+    cached = os.path.join(ARCHIVES, package_name(version))
+    if os.path.isfile(cached) and version_of(cached) == version:
+        return cached
+    return 'feed'
+
+
+def kept_package(version):
+    """The package of `version` in the root-only folder, when it is there and is what it says."""
+    kept = os.path.join(SAVED, package_name(version))
+    return kept if os.path.isfile(kept) and version_of(kept) == version else None
+
+
+def secure(version, online, source):
+    """Make sure a package of `version` sits in the root-only folder, so the change can be undone: from apt's
+    cache, or fetched from the feed when it can be reached. Returns its path, or None when neither worked."""
+    kept = kept_package(version)
+    if kept:
+        return kept
+    kept = os.path.join(SAVED, package_name(version))
+    cached = os.path.join(ARCHIVES, package_name(version))
+    if os.path.isfile(cached) and version_of(cached) == version:
+        shutil.copyfile(cached, kept)                  # apt wrote that file as root; nothing else can
+    elif online:
+        run('/usr/bin/apt-get', 'download', '-qq', *only_this_source(source), '%s=%s' % (PACKAGE, version),
+            cwd=SAVED, check=False, timeout=900)
+    if not kept_package(version):
+        if os.path.isfile(kept):
+            os.remove(kept)
+        return None
+    os.chmod(kept, 0o644)
+    return kept
+
+
+class Refused(Exception):
+    """Nothing was changed: now is not the time."""
+
+
+def make_installed(version, source):
+    """Make `version` the installed version, fully installed, or put back what was installed before.
+    Through apt, which sees only the signed Claude Desktop source and checks the package hash against its index;
+    or from the package kept in the root-only folder when the feed cannot be reached or no longer offers it."""
+    current, current_ok = installed_state()
+    if (current, current_ok) == (version, True):
+        return version, True
+    online = refresh(source)
+    kept = secure(current, online, source)             # the way back; reported as missing when there is none
+    saved = kept_package(version)
+    if not online and not saved:
+        raise SystemExit('the feed could not be reached and no package of version %s is kept here' % version)
+    through_apt = False
+    if online:
+        simulation = subprocess.run(['/usr/bin/apt-get', '-s', 'install', *only_this_source(source), '%s=%s' % (PACKAGE, version)],
+                                    env=ENV, cwd=SAVED, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        if re.search(r'^Inst %s ' % PACKAGE, simulation.stdout, re.M):
+            if not plan_is_only_this_package(simulation.stdout):
+                raise SystemExit('installing version %s would change more than %s' % (version, PACKAGE))
+            through_apt = True
+    if through_apt:
+        if run('/usr/bin/apt-get', 'install', '-y', '--download-only', *only_this_source(source), '%s=%s' % (PACKAGE, version),
+               check=False, timeout=1800) == 0:
+            if desktop_running():
+                raise Refused('Claude Desktop was opened while the package was being fetched; nothing was installed')
+            run('/usr/bin/apt-get', 'install', '-y', '--allow-downgrades', *only_this_source(source),
+                '-o', 'DPkg::Lock::Timeout=600', '%s=%s' % (PACKAGE, version), check=False, timeout=1800)
+    elif saved:
+        run('/usr/bin/dpkg', '-i', saved, check=False, timeout=900)       # the kept package: no network needed
+    else:
+        raise SystemExit('version %s is neither in the feed nor kept here' % version)
+    if installed_state() != (version, True) and through_apt and saved:
+        run('/usr/bin/dpkg', '-i', saved, check=False, timeout=900)       # a second try with the kept package
+    if installed_state() != (version, True):
+        if kept and installed_state()[0] != current:
+            run('/usr/bin/dpkg', '-i', kept, check=False, timeout=900)    # back to what was installed before
+        raise SystemExit('version %s did not end up fully installed (dpkg says: %s)' % (version, ' '.join(
+            subprocess.run(['/usr/bin/dpkg-query', '-W', '-f=${Status}', PACKAGE], env=ENV, capture_output=True,
+                           check=True).stdout.decode().split())))
+    return version, True
+
+
+def main(argv):
+    if len(argv) != 2 or argv[0] not in ('check', 'install') or not VERSION.fullmatch(argv[1]):
+        sys.stderr.write(__doc__.strip() + '\n')
+        return 2
+    if os.geteuid() != 0:
+        sys.stderr.write('this helper runs through sudo only\n')
+        return 6
+    action, version = argv
+    source = source_file()
+    if not source:
+        say(result='refused', code=3, reason='no apt source for Claude Desktop was found on this machine')
+        return 3
+    current, current_ok = installed_state()
+    busy = desktop_running()
+    if action == 'check':
+        say(result='checked', installed=current, installed_ok=current_ok, source=source, desktop_running=busy,
+            rollback_package=rollback_package(current) if current != version else 'not needed')
+        return 0
+    if busy:
+        say(result='refused', code=5, reason='Claude Desktop is running; close it first', installed=current)
+        return 5
+    try:
+        now, now_ok = make_installed(version, source)
+    except Refused as error:
+        after, after_ok = installed_state()
+        note('%s -> %s: not now (%s); still %s' % (current, version, error, after))
+        say(result='refused', code=5, reason=str(error), installed=after, installed_ok=after_ok)
+        return 5
+    except SystemExit as error:
+        after, after_ok = installed_state()
+        note('%s -> %s: failed (%s); now %s' % (current, version, error, after))
+        say(result='failed', reason=str(error), installed=after, installed_ok=after_ok, rollback_package=rollback_package(current))
+        return 4
+    note('%s -> %s: installed' % (current, version))
+    say(result='installed', installed=now, installed_ok=now_ok, was=current, rollback_package=rollback_package(current))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
