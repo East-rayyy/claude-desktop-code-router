@@ -6,26 +6,23 @@ itself, Chat, the Usage page and artifacts stay on the account Desktop is signed
 
 It comes with a **quota pill** inside Desktop's window, and a **stable-update checker** for Desktop itself.
 
-## What this is, and what it is not
+## Why this exists
 
-This is a quota **switch** for one person's own accounts. Every request it touches is a real turn a human
-started in Claude Desktop, on accounts that belong to them or that they are allowed to use. It changes only
-which of those accounts sends the turn, so a household with two subscriptions can use both of what they
-already pay for instead of hitting one limit while the other sits idle.
+I have more than one Claude account, and I was tired of hitting a limit on one while the other sat unused. This
+router lets me keep working in a single Claude Desktop window instead of signing out and back in. It only decides
+which of my own accounts sends each turn. Every request is still a turn I started myself, by typing in Desktop.
 
-It is not, and is not meant to become, any of these:
+I'm not trying to get around anything with it. To be specific:
 
-- **Not a scraper or a volume tool.** It does not generate requests, run jobs, crawl, or automate anything. It
-  only carries turns that Desktop already started, one per human turn. No account here is ever used more than
-  it would be by typing in Desktop directly.
-- **Not account sharing or resale.** Nothing here lends an account to another person, and there is no way to
-  point it at an account that is not signed in on your own machine. If you are not entitled to use an
-  account's quota, you are not entitled to route it either.
-- **Not an Anthropic product, and not affiliated with Anthropic.** It works by reading the sign-ins Desktop
-  already stores on your machine and by sending requests as those accounts. Check that using it this way fits
-  the terms you accepted for your own accounts.
+- It doesn't scrape, crawl, batch, or generate any traffic of its own. It carries the turns I start, one for
+  one, nothing more.
+- It doesn't make an account go further than it otherwise would. Each account is used exactly as much as if I
+  had typed the same turn under it, and it's never run on paid usage credit.
+- It isn't account sharing. The accounts are mine, signed in on my own machine, and nothing here can reach an
+  account that isn't.
 
-If what you want is more capacity through automation, this repo will not help you, by design.
+It's an unofficial personal tool, not an Anthropic product. Whether routing your own accounts this way fits the
+terms you agreed to is your call to make for your own accounts; I made mine.
 
 ## What it does
 
@@ -222,6 +219,6 @@ What it reads and keeps, so nothing is a surprise:
 
 ## License and status
 
-Shared as-is, for personal use, in the hope that it is useful. It is a hobby project with no support and no
-warranty; it depends on details of Claude Desktop that Anthropic can change in any release. It has been used on
-one machine, on Ubuntu 22.04 with an X11 session, and is untested elsewhere.
+I built this for my own machine and am sharing it as-is, for personal use. There's no support and no warranty,
+and it depends on details of Claude Desktop that Anthropic can change in any release. It has been used on one
+machine, on Ubuntu 22.04 with an X11 session, and is untested elsewhere.
