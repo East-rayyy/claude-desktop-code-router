@@ -6,8 +6,26 @@ itself, Chat, the Usage page and artifacts stay on the account Desktop is signed
 
 It comes with a **quota pill** inside Desktop's window, and a **stable-update checker** for Desktop itself.
 
-> This is a personal tool, not an Anthropic product. It reads the sign-ins Desktop already has on your machine
-> and sends requests on your accounts' behalf. Use it only with accounts you are allowed to use.
+## What this is, and what it is not
+
+This is a quota **switch** for one person's own accounts. Every request it touches is a real turn a human
+started in Claude Desktop, on accounts that belong to them or that they are allowed to use. It changes only
+which of those accounts sends the turn, so a household with two subscriptions can use both of what they
+already pay for instead of hitting one limit while the other sits idle.
+
+It is not, and is not meant to become, any of these:
+
+- **Not a scraper or a volume tool.** It does not generate requests, run jobs, crawl, or automate anything. It
+  only carries turns that Desktop already started, one per human turn. No account here is ever used more than
+  it would be by typing in Desktop directly.
+- **Not account sharing or resale.** Nothing here lends an account to another person, and there is no way to
+  point it at an account that is not signed in on your own machine. If you are not entitled to use an
+  account's quota, you are not entitled to route it either.
+- **Not an Anthropic product, and not affiliated with Anthropic.** It works by reading the sign-ins Desktop
+  already stores on your machine and by sending requests as those accounts. Check that using it this way fits
+  the terms you accepted for your own accounts.
+
+If what you want is more capacity through automation, this repo will not help you, by design.
 
 ## What it does
 
@@ -31,15 +49,14 @@ It comes with a **quota pill** inside Desktop's window, and a **stable-update ch
 
 ## Install
 
-Nothing here is packaged yet; it is a folder plus three hand-made links. In a terminal:
+Nothing here is packaged yet: it is a folder and one small command script. In a terminal:
 
 ```sh
 git clone <this repository> ~/.local/share/claude-code-router
-ln -s ~/.local/share/claude-code-router/run.py ~/.local/bin/code-router   # see note
 ```
 
-`~/.local/bin/code-router` is a two-line script, not a symlink, because the router must start with an isolated
-Python:
+Then create `~/.local/bin/code-router` as a two-line script rather than a symlink, because the router has to
+start with an isolated Python:
 
 ```sh
 cat > ~/.local/bin/code-router <<'EOF'
@@ -178,7 +195,33 @@ live setup. Until that gap is closed, `update` only checks and reports:
   case use Desktop's own Settings → Usage page while signed in as that account.
 - The update checker cannot yet install; see "Desktop updates".
 
-## Privacy
+## Privacy and what it touches
 
-Nothing here sends anything anywhere except to Anthropic's own services, with your own accounts. There is no
-telemetry. The router's log holds the model, the account and the status of each request, never its content.
+Everything here runs on your machine and talks only to Anthropic's own services, as your own accounts. There is
+no telemetry and no other destination. If you want to check that yourself: every outbound connection in the
+code goes to `api.anthropic.com`, `claude.ai` or `downloads.claude.ai`, and the router's own two sockets bind to
+`127.0.0.1` only.
+
+What it reads and keeps, so nothing is a surprise:
+
+- **Your accounts' tokens.** Each account's Code token is copied into `~/.config/claude-code-router/accounts/`
+  (owner-readable only) and used to send that account's turns. It is never printed, logged or written anywhere
+  else.
+- **Desktop's own sign-in.** The quota pill reads each account's usage the way Desktop's Usage page does: it
+  opens that account's Desktop profile cookie store, in memory, using the encryption key Desktop keeps in your
+  login keyring. Nothing from it is written, shown or sent anywhere but claude.ai. If you are not comfortable
+  with that, do not use the pill; the router itself does not need it.
+- **The text of your turns is never stored here.** The router passes each request through and records only the
+  model, the account and the status.
+- **One small replacement in Desktop's folder.** `code-router install` swaps Desktop's Code worker program for
+  a launcher script and keeps the original beside it as `claude.real`. Delete the script and rename the
+  original back and Desktop is exactly as it was.
+- **One optional privilege, currently disabled.** The update checker ships a root helper limited to installing
+  a signed Claude Desktop package from Anthropic's feed, and nothing else. It is not installed, and the checker
+  refuses to install it, until the checker's own installation path is proven.
+
+## License and status
+
+Shared as-is, for personal use, in the hope that it is useful. It is a hobby project with no support and no
+warranty; it depends on details of Claude Desktop that Anthropic can change in any release. It has been used on
+one machine, on Ubuntu 22.04 with an X11 session, and is untested elsewhere.
