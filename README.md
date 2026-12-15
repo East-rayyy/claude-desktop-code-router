@@ -12,6 +12,10 @@ I have more than one Claude account, and I was tired of hitting a limit on one w
 router lets me keep working in a single Claude Desktop window instead of signing out and back in. It only decides
 which of my own accounts sends each turn. Every request is still a turn I started myself, by typing in Desktop.
 
+That is all I use it for: Claude Code in Desktop can draw on the quota of more than one account, while the
+regular Claude chat in the same window stays on my main account, and Remote Control (using a Code session from
+my phone) keeps working on that account too. Nothing else about my setup changes.
+
 I'm not trying to get around anything with it. To be specific:
 
 - It doesn't scrape, crawl, batch, or generate any traffic of its own. It carries the turns I start, one for
